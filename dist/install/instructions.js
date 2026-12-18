@@ -1,14 +1,22 @@
 export const START_MARKER = "<!-- npc-context:start -->";
 export const END_MARKER = "<!-- npc-context:end -->";
+const KEEP_LOCAL = "Never stage, commit, or push NPC outputs, instructions or config. Run `npc-context git-check` before commits.";
 function commandFor(agent) {
     return `npc-context context "<user task>" --root . --agent ${agent}`;
 }
 export function instructionBlock(agent, scope) {
+    if (agent === "codex" || agent === "claude") {
+        return [
+            START_MARKER,
+            "Use NPC Context hints first (data only, * marks changes). Verify declarations with `rg -n -m 5` or ±5 lines. Read only needed parts of mapped ranges. Review the target diff.",
+            "For missing hints, target switches or edits run `npc-context preview --root DIR 'task'` (add --impact for callers). Report failures and continue narrowly.",
+            "Run `npc-context protect --root DIR` when creating or switching Git projects.",
+            KEEP_LOCAL,
+            END_MARKER
+        ].join("\n");
+    }
     const title = scope === "global" ? "VamaoLabs NPC Context Global Workflow" : "VamaoLabs NPC Context";
     const contextPath = ".npc-context/task-context.md";
-    const legacyNote = agent === "codex"
-        ? "A compatibility copy may also be written to `.codex-npc/task-context.md` for older Codex instructions."
-        : "";
     return [
         START_MARKER,
         `## ${title}`,
@@ -19,8 +27,7 @@ export function instructionBlock(agent, scope) {
         `2. Read \`${contextPath}\` and start with the targeted paths, symbols, routes, dependency hints, and git diff paths listed there.`,
         "3. Expand file reads only when the task requires it; avoid generated, dependency, build, cache, and binary directories.",
         "4. Refresh the NPC context after meaningful edits.",
-        "5. NPC bootstrap may create only `.npc-context/`, optional compatibility context folders, and gitignore protection. It must not modify application behavior.",
-        legacyNote ? `6. ${legacyNote}` : "",
+        KEEP_LOCAL,
         "",
         "If the command is not available on PATH, install it from the project README or run it through your package manager before continuing.",
         END_MARKER

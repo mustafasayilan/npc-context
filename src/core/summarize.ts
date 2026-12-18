@@ -1,7 +1,9 @@
-import { stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
+import { constants } from "node:fs";
 import { basename, extname, join } from "node:path";
-import { MANIFESTS } from "./constants.js";
-import { readText, sha1 } from "./fs-utils.js";
+import { MANIFESTS, MAX_FILE_BYTES } from "./constants.js";
+import { sha1 } from "./fs-utils.js";
+import { prismaSymbols } from "./prisma.js";
 import type { FileSummary, SymbolHint } from "./types.js";
 
 const SYMBOL_PATTERNS: Array<{ kind: string; pattern: RegExp }> = [
@@ -19,13 +21,21 @@ const SYMBOL_PATTERNS: Array<{ kind: string; pattern: RegExp }> = [
     pattern: /^\s*(?:export\s+)?(?:async\s+)?def\s+([A-Za-z_$][\w$]*)/
   },
   {
+    kind: "function",
+    pattern: /^(?:func\s+(?:\([^)]*\)\s*)?|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+)([A-Za-z_][\w]*)/
+  },
+  {
+    kind: "function",
+    pattern: /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|\w+)\s*=>/
+  },
+  {
     kind: "variable",
     pattern: /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)/
   },
   {
     kind: "member",
     pattern:
-      /^\s*(?:public|private|protected|internal|static|async|override|virtual|sealed|\s)+\s*[\w<>,\[\]?]+\s+([A-Za-z_$][\w$]*)\s*\(/
+      /^(?:(?:public|private|protected|internal|static|async|override|virtual|sealed)\s+)+[\w<>,\[\]?]+\s+([A-Za-z_$][\w$]*)\s*\(/
   }
 ];
 
@@ -42,8 +52,44 @@ const IMPORT_PATTERNS = [
   /^\s*using\s+([A-Za-z0-9_.]+);/
 ];
 
-function roleForPath(relativePath: string): string {
-  const lower = relativePath.toLowerCase();
+function pythonEnd(lines: string[], start: number): number | undefined {
+  const indent = lines[start].search(/\S/u);
+  let end: number | undefined;
+  let tripleQuote: string | undefined;
+  let header = true;
+  for (let index = start; index < lines.length; index++) {
+    const line = lines[index];
+    const content = line.trim();
+    if (!tripleQuote && (!content || content.startsWith("#"))) continue;
+    if (!header && !tripleQuote && line.search(/\S/u) <= indent) break;
+    for (const match of line.matchAll(/'''|"""/gu)) {
+      if (!tripleQuote) tripleQuote = match[0];
+      else if (tripleQuote === match[0]) tripleQuote = undefined;
+    }
+    if (header) {
+      if (index - start > 128 || (index !== start && line.search(/\S/u) <= indent && !content.startsWith(")"))) return;
+      if (!/\)\s*(?:->\s*[^:]+)?:|^class\s+\w+\s*:/u.test(content)) continue;
+      header = false;
+    }
+    end = index + 1;
+  }
+  return tripleQuote || header ? undefined : end;
+}
+
+async function analyzeScript(relativePath: string, text: string) {
+  if (!/\.[cm]?[jt]sx?$/iu.test(relativePath)) return;
+  const { scriptDetails } = await import("./ranges.js");
+  try {
+    return scriptDetails(relativePath, text);
+  } catch {
+    // A partial edit or excessively nested syntax can defeat parser recovery.
+    // The line scanner still supplies search hints for this file.
+    return undefined;
+  }
+}
+
+export function roleForPath(relativePath: string): string {
+  const lower = "/" + relativePath.toLowerCase();
   const name = basename(relativePath);
   if (MANIFESTS.has(name)) return "manifest";
   if (lower.includes("/test/") || lower.includes("/tests/") || /\.(test|spec)\.[cm]?[jt]sx?$/.test(lower)) return "test";
@@ -53,51 +99,91 @@ function roleForPath(relativePath: string): string {
   return "source";
 }
 
-export async function summarizeFile(root: string, relativePath: string): Promise<FileSummary | undefined> {
+async function readSource(root: string, relativePath: string) {
   const fullPath = join(root, relativePath);
-  let text: string;
-  let info;
   try {
-    [text, info] = await Promise.all([readText(fullPath), stat(fullPath)]);
+    const file = await open(fullPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.size > MAX_FILE_BYTES) return undefined;
+      const content = Buffer.allocUnsafe(info.size + 1);
+      let length = 0;
+      while (length < content.length) {
+        const { bytesRead } = await file.read(content, length, content.length - length, null);
+        if (!bytesRead) break;
+        length += bytesRead;
+      }
+      if (length > info.size) return undefined;
+      const bytes = content.subarray(0, length);
+      if (bytes.includes(0)) return undefined;
+      return { text: bytes.toString("utf8"), info };
+    } finally {
+      await file.close();
+    }
   } catch {
     return undefined;
   }
+}
+
+export async function summarizeFile(root: string, relativePath: string): Promise<FileSummary | undefined> {
+  const source = await readSource(root, relativePath);
+  if (!source) return undefined;
+  const { text, info } = source;
   const lines = text.split(/\r?\n/);
-  const symbols: SymbolHint[] = [];
+  const script = await analyzeScript(relativePath, text);
+  const prisma = /\.prisma$/iu.test(relativePath) ? prismaSymbols(lines) : undefined;
+  const python = relativePath.endsWith(".py");
+  const declarations: SymbolHint[] = [];
+  const variables: SymbolHint[] = [];
   const routes: string[] = [];
   const imports: string[] = [];
 
-  for (let index = 0; index < Math.min(lines.length, 5000); index += 1) {
-    const line = lines[index] ?? "";
-    for (const candidate of SYMBOL_PATTERNS) {
+  for (let index = 0; !prisma && index < Math.min(lines.length, 5000); index += 1) {
+    const line = lines[index].trim();
+    if (!line) continue;
+    for (const candidate of script ? [] : SYMBOL_PATTERNS) {
+      const symbols = candidate.kind === "variable" ? variables : declarations;
+      if (symbols.length >= 40) continue;
       const match = candidate.pattern.exec(line);
-      if (match?.[1] && symbols.length < 40) {
-        symbols.push({ name: match[1], line: index + 1, kind: candidate.kind });
+      if (match?.[1]) {
+        const endLine = python ? pythonEnd(lines, index) : undefined;
+        symbols.push({ name: match[1], line: index + 1, kind: candidate.kind, ...(endLine && { endLine }) });
         break;
       }
     }
-    for (const pattern of ROUTE_PATTERNS) {
-      pattern.lastIndex = 0;
+    for (const pattern of routes.length < 30 ? ROUTE_PATTERNS : []) {
       for (const match of line.matchAll(pattern)) {
-        if (match[1] && routes.length < 30) routes.push(match[1].trim());
+        if (match[1] && match[1].length <= 512 && routes.length < 30) routes.push(match[1].trim());
       }
     }
-    for (const pattern of IMPORT_PATTERNS) {
+    if (python && imports.length < 30) {
+      const from = line.match(/^from\s+([\w.]+)\s+import\b/u);
+      if (from) imports.push(from[1]);
+      else if (line.startsWith("import ")) {
+        for (const specifier of line.slice(7).split(",")) {
+          const module = specifier.trim().match(/^[\w.]+/u);
+          if (module) imports.push(module[0]);
+        }
+      }
+    }
+    for (const pattern of !script && imports.length < 30 ? IMPORT_PATTERNS : []) {
       const match = pattern.exec(line);
       if (match?.[1] && imports.length < 30) imports.push(match[1].trim());
     }
   }
 
   return {
-    path: relativePath.replace(/\\/g, "/"),
+    path: relativePath,
     bytes: info.size,
     mtimeMs: info.mtimeMs,
     sha1: sha1(text),
     lines: lines.length,
     role: roleForPath(relativePath),
-    symbols,
+    symbols: script?.symbols ?? prisma ?? [...declarations, ...variables].slice(0, 40),
     routes: [...new Set(routes)],
-    imports: [...new Set(imports)],
+    imports: script?.imports ?? [...new Set(imports)],
+    ...(script && { references: script.references }),
+    ...(script?.localCalls.length && { localCalls: script.localCalls }),
     snippet: lines.find((line) => line.trim().length > 0)?.trim().slice(0, 220) ?? ""
   };
 }
@@ -114,6 +200,7 @@ export function detectProjectTypes(files: string[], packageJson?: string): strin
   if (names.has("Gemfile")) result.push("Ruby");
   if (names.has("pom.xml") || names.has("build.gradle") || names.has("build.gradle.kts")) result.push("Java");
   if (extensions.has(".csproj") || extensions.has(".sln")) result.push(".NET");
+  if (extensions.has(".prisma")) result.push("Prisma");
 
   if (packageJson) {
     try {

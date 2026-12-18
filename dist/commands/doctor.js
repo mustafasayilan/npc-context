@@ -1,26 +1,39 @@
-import { join } from "node:path";
-import { stat } from "node:fs/promises";
-import { commandExists, canWrite, homePath } from "../core/platform.js";
-import { pathExists } from "../core/fs-utils.js";
-async function directoryExists(path) {
+import { access } from "node:fs/promises";
+import { constants } from "node:fs";
+import { commandExists } from "../core/platform.js";
+import { instructionFile } from "../install/adapters.js";
+import { hasHooks, readOptional, settingsFile } from "../install/hooks.js";
+import { START_MARKER, END_MARKER } from "../install/instructions.js";
+async function agentChecks(root, scope, agent) {
+    const label = (scope === "project" ? "Project " : "Global ") + (agent === "claude" ? "Claude Code" : "Codex");
+    const config = settingsFile(root, scope, agent);
+    const instructions = await instructionFile(root, scope, agent).catch(() => "");
+    const contents = instructions ? await readOptional(instructions).catch(() => "") : "";
+    const checks = [{
+            name: label + " instructions",
+            ok: contents.includes(START_MARKER) && contents.includes(END_MARKER),
+            detail: instructions || "Instruction file not readable"
+        }];
     try {
-        return (await stat(path)).isDirectory();
+        const settings = await readOptional(config);
+        checks.push({ name: label + " hooks", ok: !!settings && hasHooks(JSON.parse(settings)), detail: config });
     }
     catch {
-        return false;
+        checks.push({ name: label + " hooks", ok: false, detail: "Cannot read hook settings in " + config });
     }
+    return checks;
 }
 export async function runDoctor(root) {
-    const nodeMajor = Number(process.versions.node.split(".")[0]);
+    const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
     const checks = [
         {
             name: "Node.js",
-            ok: nodeMajor >= 18,
-            detail: `Detected ${process.version}; minimum supported version is Node.js 18.18.`
+            ok: nodeMajor > 18 || (nodeMajor === 18 && nodeMinor >= 18),
+            detail: `Detected ${process.version}. Requires Node.js 18.18 or later.`
         },
         {
             name: "Writable project",
-            ok: await canWrite(root),
+            ok: await access(root, constants.W_OK).then(() => true, () => false),
             detail: root
         },
         {
@@ -32,28 +45,12 @@ export async function runDoctor(root) {
             name: "ripgrep",
             ok: await commandExists("rg"),
             detail: "ripgrep is optional; NPC Context falls back to a built-in scanner."
-        },
-        {
-            name: "Project instruction file",
-            ok: (await pathExists(join(root, "AGENTS.md"))) || (await pathExists(join(root, "CLAUDE.md"))),
-            detail: "Run `npc-context init --project --agent both` to install project instructions."
-        },
-        {
-            name: "Global Codex instructions",
-            ok: await pathExists(homePath(".codex", "AGENTS.md")),
-            detail: homePath(".codex", "AGENTS.md")
-        },
-        {
-            name: "Global Claude instructions",
-            ok: await pathExists(homePath(".claude", "CLAUDE.md")),
-            detail: homePath(".claude", "CLAUDE.md")
-        },
-        {
-            name: "NPC workspace",
-            ok: await directoryExists(join(root, ".npc-context")),
-            detail: "Created automatically by context/init commands."
         }
     ];
+    for (const scope of ["project", "global"]) {
+        for (const agent of ["codex", "claude"])
+            checks.push(...await agentChecks(root, scope, agent));
+    }
     return checks;
 }
 //# sourceMappingURL=doctor.js.map

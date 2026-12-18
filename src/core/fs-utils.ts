@@ -1,7 +1,6 @@
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
-import { GITIGNORE_LINES } from "./constants.js";
 import { normalizePath } from "./platform.js";
 
 export async function pathExists(path: string): Promise<boolean> {
@@ -38,7 +37,7 @@ export function relativePosix(root: string, path: string): string {
   return normalizePath(relative(root, path));
 }
 
-export async function walkFiles(root: string, skipDir: (name: string) => boolean): Promise<string[]> {
+export async function walkFiles(root: string, skipDir: (relativePath: string) => boolean): Promise<string[]> {
   const files: string[] = [];
   async function visit(current: string): Promise<void> {
     let entries;
@@ -51,7 +50,7 @@ export async function walkFiles(root: string, skipDir: (name: string) => boolean
     for (const entry of entries) {
       const fullPath = join(current, entry.name);
       if (entry.isDirectory()) {
-        if (!skipDir(entry.name)) {
+        if (!skipDir(relativePosix(root, fullPath))) {
           await visit(fullPath);
         }
       } else if (entry.isFile()) {
@@ -61,21 +60,6 @@ export async function walkFiles(root: string, skipDir: (name: string) => boolean
   }
   await visit(root);
   return files;
-}
-
-export async function ensureGitignore(root: string, extraLines: string[] = []): Promise<boolean> {
-  const path = join(root, ".gitignore");
-  const existing = await readTextIfExists(path);
-  const existingLines = new Set(existing.split(/\r?\n/));
-  const required = [...GITIGNORE_LINES, ...extraLines];
-  const missing = required.filter((line) => !existingLines.has(line));
-  if (missing.length === 0) {
-    return false;
-  }
-  const prefix = existing.length === 0 || existing.endsWith("\n") ? "" : "\n";
-  const block = `${prefix}\n# VamaoLabs NPC Context\n${missing.join("\n")}\n`;
-  await writeText(path, existing + block);
-  return true;
 }
 
 export function utcNow(): string {

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { runBenchmark } from "../dist/index.js";
 
 const root = await mkdtemp(join(tmpdir(), "npc-context-benchmark-"));
+process.env.XDG_CACHE_HOME = join(root, ".cache");
 
 try {
   await cp(resolve("tests/fixtures/sample-repo"), root, { recursive: true });

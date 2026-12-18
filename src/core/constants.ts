@@ -1,19 +1,16 @@
-export const VERSION = 1;
+export const VERSION = 3;
 
 export const NPC_DIR = ".npc-context";
 export const LEGACY_CODEX_DIR = ".codex-npc";
 
-export const GITIGNORE_LINES = [
-  ".npc-context/",
-  ".codex-npc/",
-  ".ai/cache/",
-  ".ai/vector-db/",
-  ".ai/task-context/",
-  ".ai/memory/",
-  ".ai/index/",
-  ".ai/generated/",
-  ".ai/tmp/",
-  ".ai/*.local.*"
+export const NPC_EXCLUDE_PATTERNS = [
+  `${NPC_DIR}/`,
+  `${LEGACY_CODEX_DIR}/`,
+  "NPC_CONTEXT.md",
+  "CLAUDE.local.md",
+  ".claude/settings.local.json",
+  "**/npc-context/" + "?".repeat(64) + ".json.gz*",
+  ".codex/hooks/npc-context.mjs"
 ];
 
 export const SKIP_DIRS = new Set([
@@ -36,16 +33,13 @@ export const SKIP_DIRS = new Set([
   "__pycache__",
   "bin",
   "build",
-  "cache",
   "coverage",
   "DerivedData",
   "dist",
   "generated",
-  "logs",
   "node_modules",
   "obj",
   "out",
-  "storage",
   "target",
   "tmp",
   "vendor",
@@ -119,11 +113,13 @@ export const SOURCE_EXTENSIONS = new Set([
   ".astro",
   ".c",
   ".cc",
+  ".cjs",
   ".cpp",
   ".cs",
   ".cshtml",
   ".csproj",
   ".css",
+  ".cts",
   ".go",
   ".h",
   ".hpp",
@@ -136,7 +132,9 @@ export const SOURCE_EXTENSIONS = new Set([
   ".kts",
   ".md",
   ".mjs",
+  ".mts",
   ".php",
+  ".prisma",
   ".ps1",
   ".py",
   ".rb",

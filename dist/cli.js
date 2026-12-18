@@ -1,10 +1,16 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createContext } from "./core/context.js";
 import { runBenchmark } from "./core/benchmark.js";
 import { formatNumber } from "./core/token-estimator.js";
 import { installInstructions } from "./install/adapters.js";
 import { runDoctor } from "./commands/doctor.js";
+import { findProjectRoot, renderPreview } from "./commands/preview.js";
+import { protectProject, stagedNpcFiles } from "./core/local-git.js";
+import { cacheStatus } from "./core/cache.js";
+const flags = new Set(["project", "global", "json", "noLegacy", "stdin", "projectOnly", "compact",
+    "stats", "noCache", "impact", "hooks"]);
 function parseArgs(argv) {
     const [command = "help", ...rest] = argv;
     const positionals = [];
@@ -19,6 +25,9 @@ function parseArgs(argv) {
         const key = rawKey.replace(/-([a-z])/g, (_, char) => char.toUpperCase());
         if (inlineValue !== undefined) {
             options[key] = inlineValue;
+        }
+        else if (flags.has(key) && !["true", "false"].includes(rest[index + 1])) {
+            options[key] = true;
         }
         else if (rest[index + 1] && !rest[index + 1]?.startsWith("--")) {
             options[key] = rest[index + 1] ?? "";
@@ -36,6 +45,15 @@ function optionString(options, name, fallback = "") {
 }
 function optionBoolean(options, name) {
     return options[name] === true || options[name] === "true";
+}
+function limit(options, key, minimum) {
+    if (options[key] === undefined)
+        return undefined;
+    const value = Number(options[key]);
+    if (typeof options[key] !== "string" || !Number.isSafeInteger(value) || value < minimum) {
+        throw new Error(`${key} must be an integer of at least ${minimum}`);
+    }
+    return value;
 }
 function agentOption(options) {
     const value = optionString(options, "agent", "both");
@@ -60,7 +78,14 @@ VamaoLabs NPC Context
 Usage:
   npc-context init --project --agent both
   npc-context install --global --agent both
+  npc-context install --global --agent claude --hooks
   npc-context context "fix login bug" --root .
+  npc-context preview --root . --stdin
+  npc-context preview --impact --stats "functionName"
+  npc-context cache status
+  npc-context cache prune
+  npc-context protect --root .
+  npc-context git-check --root .
   npc-context benchmark --prompt "add a settings page" --root .
   npc-context doctor --root .
 
@@ -68,6 +93,10 @@ Commands:
   init       Install project or global agent instructions.
   install    Alias for init; useful with --global.
   context    Generate .npc-context/task-context.md for a task.
+  preview    Print a compact map without writing project files.
+  cache      Inspect or prune the shared local index cache.
+  protect    Set up local Git excludes and a pre-commit check where possible.
+  git-check  Fail if NPC Context artifacts or instructions are staged.
   benchmark  Compare broad-scan token estimates with NPC context output.
   doctor     Check platform, tools, and instruction files.
   help       Show this message.
@@ -77,10 +106,19 @@ Options:
   --agent <value>     codex, claude, generic, or both. Default: both.
   --project           Install instructions in the current project.
   --global            Install user-level instructions.
+  --hooks             Also configure SessionStart and UserPromptSubmit for Codex or Claude Code.
   --prompt <text>     Benchmark prompt.
-  --max-files <n>     Maximum relevant files in context. Default: 20.
+  --max-files <n>     Maximum relevant files in preview or context. Default: 4.
+  --max-bytes <n>     UTF-8 preview budget, including the header. Default: 320.
+  --compact           Use a relative root in the preview.
+  --impact            Include direct dependencies and affected callers in preview.
+  --stats             Print index reuse counts on stderr during preview.
+  --no-cache          Bypass the persistent index during preview.
+  --index-ms <n>      Soft time limit for analyzing new files during preview.
   --json              Print JSON output when supported.
   --no-legacy         Do not mirror context to .codex-npc/task-context.md.
+  --stdin             Read the preview task from stdin.
+  --project-only      Detect Git or manifest root and skip non-project directories.
 `.trim();
 }
 async function main() {
@@ -91,14 +129,61 @@ async function main() {
         console.log(help());
         return 0;
     }
+    if (parsed.command === "cache") {
+        const action = parsed.positionals[0] ?? "status";
+        if (action !== "status" && action !== "prune")
+            throw new Error("Expected cache status or cache prune");
+        const status = await cacheStatus(action === "prune");
+        if (json)
+            console.log(JSON.stringify(status));
+        else {
+            console.log(`Cache: ${status.directory}`);
+            console.log(`${status.projects} projects, ${status.bytes} of ${status.maxTotalBytes} bytes, ${status.maxAgeDays} days idle limit`);
+            if (action === "prune")
+                console.log(`Removed ${status.removed} expired or excess entries`);
+        }
+        return 0;
+    }
+    if (parsed.command === "preview") {
+        const project = optionBoolean(parsed.options, "projectOnly") ? await findProjectRoot(root) : root;
+        if (project) {
+            const task = optionBoolean(parsed.options, "stdin")
+                ? readFileSync(0, "utf8").slice(0, 8192).trim()
+                : parsed.positionals.join(" ").trim();
+            process.stdout.write(await renderPreview(project, task, {
+                cwd: optionBoolean(parsed.options, "compact") ? root : undefined,
+                maxFiles: limit(parsed.options, "maxFiles", 1),
+                maxBytes: limit(parsed.options, "maxBytes", 32),
+                impact: optionBoolean(parsed.options, "impact"),
+                indexMs: limit(parsed.options, "indexMs", 1),
+                useCache: !optionBoolean(parsed.options, "noCache"),
+                onIndex: optionBoolean(parsed.options, "stats") ? (stats) => console.error(JSON.stringify(stats)) : undefined
+            }));
+        }
+        return 0;
+    }
+    if (parsed.command === "protect") {
+        console.log(await protectProject(root, process.argv[1]));
+        return 0;
+    }
+    if (parsed.command === "git-check") {
+        const staged = await stagedNpcFiles(root);
+        if (staged.length) {
+            console.error("NPC Context is local only. Unstage these NPC Context artifacts or changes:");
+            for (const file of staged)
+                console.error(`- ${JSON.stringify(file)}`);
+            return 1;
+        }
+        return 0;
+    }
     if (parsed.command === "context") {
         const task = parsed.positionals.join(" ").trim() || optionString(parsed.options, "task", "");
         const result = await createContext({
             root,
             task,
             agent: agentOption(parsed.options) === "both" ? "generic" : agentOption(parsed.options),
-            maxFiles: Number(optionString(parsed.options, "maxFiles", "20")),
-            mirrorCodexLegacy: !optionBoolean(parsed.options, "noLegacy")
+            maxFiles: limit(parsed.options, "maxFiles", 1),
+            mirrorCodexLegacy: optionBoolean(parsed.options, "noLegacy") ? false : undefined
         });
         if (json) {
             console.log(JSON.stringify({
@@ -121,7 +206,9 @@ async function main() {
     }
     if (parsed.command === "init" || parsed.command === "install") {
         const scope = scopeOption(parsed.options);
-        const result = await installInstructions(root, scope, agentOption(parsed.options));
+        const result = await installInstructions(root, scope, agentOption(parsed.options), {
+            hooks: optionBoolean(parsed.options, "hooks")
+        });
         if (json) {
             console.log(JSON.stringify(result, null, 2));
         }
@@ -129,8 +216,8 @@ async function main() {
             console.log(`Installed ${scope} instructions:`);
             for (const file of result.files)
                 console.log(`- ${file}`);
-            if (result.gitignoreUpdated)
-                console.log("- Updated .gitignore for NPC helper files");
+            if (result.localExcludeUpdated)
+                console.log("- Updated local Git excludes");
         }
         return 0;
     }
@@ -160,7 +247,7 @@ async function main() {
                 console.log(`${check.ok ? "OK" : "WARN"} ${check.name}: ${check.detail}`);
             }
         }
-        return checks.every((check) => check.ok || ["Git", "ripgrep", "Project instruction file", "Global Codex instructions", "Global Claude instructions", "NPC workspace"].includes(check.name)) ? 0 : 1;
+        return checks.some((check) => !check.ok && ["Node.js", "Writable project"].includes(check.name)) ? 1 : 0;
     }
     console.error(`Unknown command: ${parsed.command}`);
     console.error(help());

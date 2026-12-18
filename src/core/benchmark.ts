@@ -1,17 +1,17 @@
 import { join } from "node:path";
 import { readTextIfExists, utcNow, writeText } from "./fs-utils.js";
-import { buildIndex, createContext } from "./context.js";
+import { createContext } from "./context.js";
 import { estimateTokens, percentSavings } from "./token-estimator.js";
 import type { BenchmarkResult } from "./types.js";
 
 export async function runBenchmark(root: string, prompt: string): Promise<BenchmarkResult> {
-  const index = await buildIndex(root, prompt);
+  const context = await createContext({ root, task: prompt });
+  const { index } = context;
   let baselineEstimatedTokens = 0;
   for (const file of Object.keys(index.files)) {
     const text = await readTextIfExists(join(root, file));
     baselineEstimatedTokens += estimateTokens(text);
   }
-  const context = await createContext({ root, task: prompt, maxFiles: 20 });
   const result: BenchmarkResult = {
     prompt,
     root,
@@ -20,11 +20,14 @@ export async function runBenchmark(root: string, prompt: string): Promise<Benchm
     selectedFiles: context.selectedFiles.length,
     baselineEstimatedTokens,
     npcContextEstimatedTokens: context.estimatedContextTokens,
-    estimatedSavingsPercent: percentSavings(baselineEstimatedTokens, context.estimatedContextTokens),
+    estimatedSavingsPercent: context.selectedFiles.length
+      ? percentSavings(baselineEstimatedTokens, context.estimatedContextTokens)
+      : 0,
     notes: [
       "Token counts are local estimates, not provider billing guarantees.",
       "Baseline means all candidate text files that an agent might broadly inspect.",
-      "NPC Context means the generated task-context.md file."
+      "NPC Context means the generated task-context.md file.",
+      ...(context.selectedFiles.length ? [] : ["No matching files. No savings credited."])
     ]
   };
   await writeText(join(root, ".npc-context", "benchmark-results.json"), JSON.stringify(result, null, 2));

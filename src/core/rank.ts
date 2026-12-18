@@ -1,6 +1,5 @@
-import { basename } from "node:path";
-import { MANIFESTS } from "./constants.js";
-import type { FileSummary } from "./types.js";
+import { basename, extname } from "node:path";
+import type { FileSummary, SymbolHint } from "./types.js";
 
 const STOP_WORDS = new Set([
   "about",
@@ -10,64 +9,159 @@ const STOP_WORDS = new Set([
   "bug",
   "can",
   "code",
+  "cite",
+  "current",
+  "change",
+  "devam",
   "dosya",
+  "does",
   "fix",
   "for",
   "from",
+  "file",
+  "files",
   "gibi",
   "ile",
   "icin",
-  "için",
+  "identify",
+  "implement",
+  "hangi",
+  "kontrol",
   "make",
+  "method",
+  "please",
+  "modify",
   "olan",
+  "plan",
+  "path",
+  "tamam",
   "the",
+  "uygula",
   "this",
   "that",
+  "using",
+  "verify",
+  "which",
   "with",
   "yap",
   "yeni"
 ]);
 
+function words(text: string): string[] {
+  const separated = text
+    .replace(/(\p{Ll}|\p{N})(\p{Lu})/gu, "$1 $2")
+    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2");
+  const tokens = separated.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "")
+    .replaceAll("ı", "i").match(/[\p{L}\p{N}]+/gu) ?? [];
+  return tokens.map((token) => /^authenticat(?:e[ds]?|ion|ing)$/u.test(token) ? "auth" : token);
+}
+
 export function taskTerms(task: string): Set<string> {
   const terms = new Set<string>();
-  for (const match of task.matchAll(/[\p{L}_][\p{L}\p{N}_.-]{2,}/gu)) {
-    const raw = match[0].toLowerCase();
-    if (!STOP_WORDS.has(raw)) {
-      terms.add(raw);
-      for (const part of raw.split(/[_.-]/)) {
-        if (part.length > 2 && !STOP_WORDS.has(part)) terms.add(part);
-      }
-    }
+  for (const term of words(task)) {
+    if (term.length < 3 && term !== "ui" && term !== "db") continue;
+    if (!STOP_WORDS.has(term)) terms.add(term);
+    if (terms.size >= 80) break;
   }
   return terms;
 }
 
+// Keep original terms for projects whose identifiers are in Turkish.
+const aliases: [RegExp, string][] = [
+  [/^anahtar/u, "key"], [/^dogrula/u, "auth"], [/^yetki/u, "permission"],
+  [/^yonetim/u, "admin"], [/^sayfa/u, "page"], [/^formu/u, "form"],
+  [/^olustur/u, "create"], [/^ayarlar/u, "settings"], [/^giris/u, "login"],
+  [/^kullanici/u, "user"], [/^arama/u, "search"], [/^liste/u, "list"],
+  [/^degisiklik/u, "changes"], [/^incele/u, "review"],
+  [/^invoices?$/u, "billing"], [/^(?:npm|pnpm|yarn)$/u, "package"]
+];
+
+export function searchTerms(task: string): Set<string> {
+  const terms = taskTerms(task);
+  for (const term of [...terms]) {
+    const alias = aliases.find(([pattern]) => pattern.test(term));
+    if (alias) terms.add(alias[1]);
+    if (term.endsWith("s") && terms.has(term.slice(0, -1))) terms.delete(term);
+  }
+  if (terms.has("create") && terms.has("component")) terms.add("form");
+  return terms;
+}
+
 export function scoreFile(record: FileSummary, terms: Set<string>, changed: Set<string>, untracked: Set<string>): number {
-  const lowerPath = record.path.toLowerCase();
-  const haystack = [
-    lowerPath,
-    record.role,
-    record.snippet.toLowerCase(),
-    record.symbols.map((symbol) => symbol.name).join(" ").toLowerCase(),
-    record.routes.join(" ").toLowerCase(),
-    record.imports.join(" ").toLowerCase()
-  ].join(" ");
+  const edited = changed.has(record.path) || untracked.has(record.path);
+  if (terms.size === 0) return 0;
+  const pathWords = new Set(words(record.path));
+  const fileWords = new Set(words(basename(record.path)));
+  const symbolWords = new Set(words(record.symbols.map(({ name }) => name).join(" ")));
+  const metadata = new Set(words([record.snippet, ...record.routes, ...record.imports].join(" ")));
   let score = 0;
-  if (changed.has(record.path)) score += 35;
-  if (untracked.has(record.path)) score += 25;
   for (const term of terms) {
-    if (lowerPath.includes(term)) score += 8;
-    if (haystack.includes(term)) score += 4;
+    if (pathWords.has(term) || pathWords.has(term + "s")) score += 12;
+    if (fileWords.has(term) || fileWords.has(term + "s")) score += 6;
+    if (symbolWords.has(term) || symbolWords.has(term + "s")) score += 8;
+    if (metadata.has(term)) score += 3;
   }
-  if (record.role === "manifest") score += 2;
-  if (MANIFESTS.has(basename(record.path))) score += 2;
-  if (terms.has("test") || terms.has("tests")) {
-    if (record.role === "test") score += 12;
-  }
-  if (terms.has("api") || terms.has("route") || terms.has("endpoint")) {
-    score += record.routes.length > 0 ? 12 : 0;
-  }
+  if (/\.prisma$/iu.test(record.path) && terms.has("prisma")
+    && [...terms].some((term) => /^(?:schema|sema|model|enum|datasource|generator)/u.test(term))) score += 24;
+  if (edited && (terms.has("review") || terms.has("diff") || terms.has("changes"))) score += 20;
+  if (score < 6) return 0;
+  if (edited) score += 5;
+  if (record.role === "test") score += terms.has("test") || terms.has("tests") ? 10 : -8;
+  if (record.role === "source") score += 2;
+  if (record.role === "manifest") score += 10;
+  if (record.role === "docs" && !terms.has("docs") && !terms.has("documentation")) score -= 5;
+  if (terms.has(stem(record))) score += 9;
+  if (terms.has("backend") && (pathWords.has("admin") || pathWords.has("frontend"))) score -= 12;
+  if ((terms.has("frontend") || terms.has("component") || terms.has("ui"))
+    && /\.(?:[jt]sx|vue|svelte)$/u.test(record.path)) score += 6;
   return score;
+}
+
+function stem(record: FileSummary): string {
+  return basename(record.path, extname(record.path)).toLowerCase();
+}
+
+// A model such as User can have many similarly named application files.
+// Prefer a literal schema declaration when the query asks about the schema.
+export function prismaDeclaration(file: FileSummary, identifiers: Set<string>): SymbolHint | undefined {
+  if (!/\.prisma$/iu.test(file.path)) return;
+  const names = new Set([...identifiers].map((name) => name.toLowerCase()));
+  const requested = [...names].some((name) => /^(?:prisma|schema|[şs]ema|model|enum|datasource|generator)/u.test(name));
+  if (!requested) return;
+  return file.symbols.find((symbol) => {
+    if ((symbol.kind === "datasource" || symbol.kind === "generator") && !names.has(symbol.kind)) return false;
+    return names.has(symbol.name.toLowerCase());
+  });
+}
+
+function explicitMatches(files: FileSummary[], task: string): FileSummary[] {
+  const normalized = task.replace(/\\/gu, "/");
+  const names = new Set(normalized.match(/[\p{L}\p{N}_$./@-]+/gu)?.map((name) => name.replace(/\.+$/u, "")));
+  const paths = files.filter(({ path }) => {
+    if (names.has(path) || names.has("./" + path)) return true;
+    if (!path.includes("/")) return false;
+    const index = normalized.indexOf(path);
+    if (index === -1) return false;
+    const before = normalized[index - 1] ?? "";
+    const after = normalized[index + path.length] ?? "";
+    return !/[\p{L}\p{N}_-]/u.test(before + after);
+  });
+  if (paths.length) return paths;
+  const identifiers = new Set(normalized.match(/[\p{L}_$][\p{L}\p{N}_$]*/gu));
+  const schemas: FileSummary[] = [];
+  const matches: FileSummary[] = [];
+  let namedFile = false;
+  for (const file of files) {
+    if (prismaDeclaration(file, identifiers)) schemas.push(file);
+    if (names.has(basename(file.path))) {
+      namedFile = true;
+      matches.push(file);
+    } else if (file.symbols.some(({ name }) => identifiers.has(name) && /[a-z][A-Z]|[_$]/u.test(name))) {
+      matches.push(file);
+    }
+  }
+  if (!namedFile && schemas.length) return schemas;
+  return matches.length <= 4 ? matches : [];
 }
 
 export function selectRelevantFiles(
@@ -75,8 +169,13 @@ export function selectRelevantFiles(
   terms: Set<string>,
   changedFiles: string[],
   untrackedFiles: string[],
-  maxFiles: number
+  maxFiles: number,
+  task = ""
 ): FileSummary[] {
+  if (task) {
+    const matches = explicitMatches(files, task);
+    if (matches.length) return matches.slice(0, maxFiles);
+  }
   const changed = new Set(changedFiles.map((file) => file.replace(/\\/g, "/")));
   const untracked = new Set(untrackedFiles.map((file) => file.replace(/\\/g, "/")));
   const scored = files.map((file) => ({
@@ -88,13 +187,16 @@ export function selectRelevantFiles(
     return scoreDelta || a.file.path.localeCompare(b.file.path);
   });
   const bestScore = ranked[0]?.score ?? 0;
-  const threshold = bestScore >= 20 ? Math.max(4, Math.floor(bestScore * 0.25)) : 1;
-  const selected = ranked
-    .filter((entry) => entry.score >= threshold)
-    .map((entry) => entry.file)
-    .slice(0, maxFiles);
-  if (selected.length > 0) return selected;
-  return ranked
-    .map((entry) => entry.file)
-    .slice(0, Math.min(maxFiles, 14));
+  // A common word in an otherwise unrelated prompt is a poor navigation hint.
+  if (terms.size >= 3 && bestScore < 24 && ranked[4]?.score >= 8) return [];
+  const threshold = Math.max(8, Math.ceil(bestScore * 0.88));
+  const selected: FileSummary[] = [];
+  const uncovered = new Set(terms);
+  for (const { file, score } of ranked) {
+    if (score < threshold / 2 || selected.length >= maxFiles) break;
+    if (score < threshold && !uncovered.has(stem(file))) continue;
+    selected.push(file);
+    for (const word of words(file.path)) uncovered.delete(word);
+  }
+  return selected;
 }
