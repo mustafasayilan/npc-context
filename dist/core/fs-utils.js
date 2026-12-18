@@ -1,7 +1,6 @@
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
-import { GITIGNORE_LINES } from "./constants.js";
 import { normalizePath } from "./platform.js";
 export async function pathExists(path) {
     try {
@@ -47,7 +46,7 @@ export async function walkFiles(root, skipDir) {
         for (const entry of entries) {
             const fullPath = join(current, entry.name);
             if (entry.isDirectory()) {
-                if (!skipDir(entry.name)) {
+                if (!skipDir(relativePosix(root, fullPath))) {
                     await visit(fullPath);
                 }
             }
@@ -58,20 +57,6 @@ export async function walkFiles(root, skipDir) {
     }
     await visit(root);
     return files;
-}
-export async function ensureGitignore(root, extraLines = []) {
-    const path = join(root, ".gitignore");
-    const existing = await readTextIfExists(path);
-    const existingLines = new Set(existing.split(/\r?\n/));
-    const required = [...GITIGNORE_LINES, ...extraLines];
-    const missing = required.filter((line) => !existingLines.has(line));
-    if (missing.length === 0) {
-        return false;
-    }
-    const prefix = existing.length === 0 || existing.endsWith("\n") ? "" : "\n";
-    const block = `${prefix}\n# VamaoLabs NPC Context\n${missing.join("\n")}\n`;
-    await writeText(path, existing + block);
-    return true;
 }
 export function utcNow() {
     return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");

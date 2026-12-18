@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir } from "node:fs/promises";
 import { constants } from "node:fs";
 import { delimiter } from "node:path";
 import { homedir } from "node:os";
@@ -15,19 +15,6 @@ export function homePath(...parts) {
 }
 export async function ensureParent(path) {
     await mkdir(dirname(path), { recursive: true });
-}
-export async function canWrite(path) {
-    const root = resolve(path);
-    const probe = join(root, `.npc-context-write-test-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-    try {
-        await writeFile(probe, "ok", "utf8");
-        await rm(probe, { force: true });
-        return true;
-    }
-    catch {
-        await rm(probe, { force: true }).catch(() => undefined);
-        return false;
-    }
 }
 export async function commandExists(command) {
     const pathValue = process.env.PATH ?? "";

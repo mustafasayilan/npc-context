@@ -1,7 +1,7 @@
-export declare const VERSION = 1;
+export declare const VERSION = 3;
 export declare const NPC_DIR = ".npc-context";
 export declare const LEGACY_CODEX_DIR = ".codex-npc";
-export declare const GITIGNORE_LINES: string[];
+export declare const NPC_EXCLUDE_PATTERNS: string[];
 export declare const SKIP_DIRS: Set<string>;
 export declare const SKIP_EXTENSIONS: Set<string>;
 export declare const MANIFESTS: Set<string>;
