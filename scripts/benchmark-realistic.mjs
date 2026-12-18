@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -23,12 +23,12 @@ const domains = [
   "teams"
 ];
 
-const prompts = [
-  "add a simple settings panel",
-  "fix invoice total rounding bug",
-  "add search result ranking by tag",
-  "update webhook retry handling",
-  "add permission audit export"
+const scenarios = [
+  ["add a simple settings panel", "settings"],
+  ["fix invoice total rounding bug", "billing"],
+  ["add search result ranking by tag", "search"],
+  ["update webhook retry handling", "webhooks"],
+  ["add permission audit export", "audit"]
 ];
 
 async function writeText(root, relativePath, content) {
@@ -156,12 +156,17 @@ async function createRepository(root) {
 }
 
 const root = await mkdtemp(join(tmpdir(), "npc-context-realistic-"));
+process.env.XDG_CACHE_HOME = join(root, ".cache");
 
 try {
   await createRepository(root);
   const results = [];
-  for (const prompt of prompts) {
+  for (const [prompt, domain] of scenarios) {
     results.push(await runBenchmark(root, prompt));
+    const map = await readFile(join(root, ".npc-context", "task-context.md"), "utf8");
+    if (!map.includes(`src/features/${domain}/`)) {
+      throw new Error(`Missing relevant feature ${domain} for "${prompt}"`);
+    }
   }
   const averageSavings =
     results.reduce((total, result) => total + result.estimatedSavingsPercent, 0) / results.length;
@@ -169,7 +174,7 @@ try {
     generatedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
     repositoryShape: {
       domains: domains.length,
-      prompts: prompts.length,
+      prompts: scenarios.length,
       filesPerDomain: 4
     },
     averageEstimatedSavingsPercent: Number(averageSavings.toFixed(1)),

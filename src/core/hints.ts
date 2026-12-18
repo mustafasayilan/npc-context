@@ -1,0 +1,135 @@
+import { changedRanges } from "./git.js";
+import { impactHints, localImpact } from "./impact.js";
+import { prismaDeclaration, searchTerms, selectRelevantFiles, taskTerms } from "./rank.js";
+import { roleForPath } from "./summarize.js";
+import type { FileSummary, GitInfo, SymbolHint } from "./types.js";
+
+export function quote(value: string): string {
+  return JSON.stringify(value)
+    .replace(/[\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f]/gu,
+      (character) => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+function bestSymbol(file: FileSummary, terms: Set<string>, identifiers: Set<string>): SymbolHint | undefined {
+  const declaration = prismaDeclaration(file, identifiers);
+  if (declaration) return declaration;
+  let hint: SymbolHint | undefined;
+  let best = 0;
+  for (const symbol of file.symbols) {
+    const matches = [...taskTerms(symbol.name)].filter((term) => terms.has(term)).length;
+    const exact = symbol.name.length >= 3 && identifiers.has(symbol.name);
+    const score = (exact ? 50 : 0) + (matches ? 6 + matches : 0) + (symbol.kind === "function" ? 3 : 0);
+    if (score > best) {
+      best = score;
+      hint = symbol;
+    }
+  }
+  return hint;
+}
+
+function formatSymbol(symbol: SymbolHint): string {
+  const end = symbol.endLine && symbol.endLine > symbol.line ? "-" + symbol.endLine : "";
+  return `:${symbol.line}${end}` + (symbol.name ? " " + symbol.name : "");
+}
+
+export function reviewPriority(path: string): number {
+  switch (roleForPath(path)) {
+    case "source": return 0;
+    case "test": case "script": return 1;
+    case "docs": return 3;
+    default: return 2;
+  }
+}
+
+export function changesOnly(task: string): boolean {
+  return !task || /^(?:test(?:s| et)?|review|diff|changes|incele|kontrol et|de[gğ][iı][sş]iklikleri(?: incele| kontrol et)?)[.!?]*$/iu.test(task);
+}
+
+async function editedBlocks(root: string, file: FileSummary): Promise<SymbolHint[]> {
+  const ranges = await changedRanges(root, file.path);
+  const blocks = new Set<SymbolHint>();
+  const other: SymbolHint[] = [];
+  for (const { start, end, deletion } of ranges) {
+    const matches = file.symbols.filter((s) => s.kind !== "variable" && s.line <= end
+      && (s.endLine ?? s.line) >= start + Number(deletion));
+    // Top-level edits and deletions may have no enclosing declaration.
+    let next = start;
+    for (const symbol of matches) {
+      if (symbol.line > next && other.length < 2) other.push({ name: "", line: next, endLine: symbol.line - 1 });
+      next = Math.max(next, (symbol.endLine ?? symbol.line) + 1);
+    }
+    if (next <= end && other.length < 2) other.push({ name: "", line: next, endLine: end });
+    for (const match of matches) {
+      // Prefer a modified method over the enclosing class.
+      if (matches.some((other) => other.line > match.line && (other.endLine ?? other.line) <= (match.endLine ?? match.line))) continue;
+      blocks.add(match);
+      if (blocks.size === 2) return [...blocks];
+    }
+  }
+  return [...blocks, ...other].slice(0, 2);
+}
+
+interface HintRow {
+  file: FileSummary;
+  prefix: string;
+  suffix: string;
+  local?: string;
+}
+
+export async function projectHints(
+  root: string, files: FileSummary[], task: string,
+  git: Pick<GitInfo, "changedFiles" | "untrackedFiles">, maxFiles: number, forceImpact = false
+): Promise<HintRow[]> {
+  const terms = searchTerms(task);
+  const changed = new Set(git.changedFiles);
+  const edited = new Set([...changed, ...git.untrackedFiles]);
+  const review = changesOnly(task);
+  const lookup = /\b(?:identify|locate|which|where|hangi|nerede|bul)\b/iu.test(task);
+  const impact = forceImpact || /(?:^|\s)(?:impact|affect|dependenc|caller|import|etki|ba[gğ][ıi]ml|[çc]a[gğ][ıi]r)/iu.test(task);
+  const identifiers = new Set(task.match(/[\p{L}_$][\p{L}\p{N}_$]*/gu));
+  const selected = review ? files.filter((file) => edited.has(file.path))
+    .sort((a, b) => reviewPriority(a.path) - reviewPriority(b.path) || Number(changed.has(b.path)) - Number(changed.has(a.path)))
+    .slice(0, maxFiles)
+    : selectRelevantFiles(files, terms, git.changedFiles, git.untrackedFiles, maxFiles, task);
+  // Keep broad searches small. Show the call graph for named targets, edits
+  // and explicit impact requests, without changing the file/byte budget.
+  const includeRelations = impact || (!lookup && (review || selected.some((file) => changed.has(file.path)
+    || file.symbols.some((s) => s.kind !== "variable" && identifiers.has(s.name)))));
+  const focus = new Map<string, SymbolHint>();
+  const rows: HintRow[] = await Promise.all(selected.map(async (file) => {
+    const best = bestSymbol(file, terms, identifiers);
+    const explicit = !review && best && identifiers.has(best.name);
+    const affected = !explicit && changed.has(file.path) ? await editedBlocks(root, file) : [];
+    let blocks = affected;
+    if (best && (explicit || (!affected.length && (!review || !changed.has(file.path))))) blocks = [best];
+    let local = "";
+    if (blocks.length === 1 && blocks[0].name && includeRelations) {
+      focus.set(file.path, blocks[0]);
+      const { calls, usedBy } = localImpact(file, blocks[0]);
+      if (calls) local += " calls" + formatSymbol(calls);
+      if (usedBy) local += " used-by" + formatSymbol(usedBy);
+    }
+    const marker = edited.has(file.path) ? " *" : "";
+    return { file, prefix: "", suffix: blocks.map(formatSymbol).join(" ") + marker, local };
+  }));
+  if (!includeRelations || !rows.length || maxFiles < 2 || (rows.length >= maxFiles && !impact)) return rows;
+
+  const primary = impact ? selected.slice(0, Math.max(1, maxFiles - 2)) : selected;
+  const related = impactHints(files, primary, terms, focus);
+  if (impact && related.length) {
+    const paths = new Set(related.map((hint) => hint.path));
+    for (let i = rows.length - 1; i >= primary.length; i--) {
+      if (paths.has(rows[i].file.path)) rows.splice(i, 1);
+    }
+    rows.length = Math.min(rows.length, Math.max(1, maxFiles - related.length));
+  }
+  for (const hint of related) {
+    if (rows.length >= maxFiles) break;
+    const file = files.find((item) => item.path === hint.path);
+    if (!file) continue;
+    const marker = edited.has(file.path) ? " *" : "";
+    const location = hint.symbol ? formatSymbol(hint.symbol) : hint.line ? ":" + hint.line : "";
+    rows.push({ file, prefix: hint.relation + " ", suffix: location + marker });
+  }
+  return rows;
+}

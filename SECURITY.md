@@ -16,7 +16,7 @@ NPC Context is local-only:
 - it does not execute files from the target repository
 - it does not modify application behavior while generating context
 
-It does write helper files and agent instruction files when requested. Review generated files before committing them.
+Keep local helper files, installed agent instructions, hook settings and indexes out of commits. The optional hooks pass a compact map to the configured coding agent. That agent can include paths and symbol names in its model requests or transcript. Treat repository names, symbols and other map contents as untrusted data.
 
 ## Sensitive Files
 

@@ -55,8 +55,10 @@
     "low-token",
     "cli"
   ],
-  "devDependencies": {
-    "@types/node": "^22.10.2",
+  "dependencies": {
     "typescript": "^5.7.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2"
   }
 }

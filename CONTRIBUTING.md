@@ -5,11 +5,11 @@ Thanks for considering a contribution to VamaoLabs NPC Context.
 ## Development
 
 ```bash
-npm install
+npm ci
 npm run check
 ```
 
-The CLI has no runtime dependencies. Keep it that way unless a dependency removes meaningful complexity and is safe for global installation.
+The CLI loads TypeScript for JavaScript and TypeScript analysis. Keep runtime dependencies small and review any additions for global installation.
 
 ## Design Rules
 
@@ -22,11 +22,12 @@ The CLI has no runtime dependencies. Keep it that way unless a dependency remove
 
 ## Pull Requests
 
-Before opening a pull request:
+Build and test before opening a pull request. Include the matching changes in `dist/` so the GitHub archive contains a working CLI.
 
 ```bash
 npm run check
-npc-context benchmark --root tests/fixtures/sample-repo --prompt "add a simple settings panel"
+npm run benchmark:sample
+npm run benchmark:realistic
 ```
 
 By submitting a contribution, you agree that it is licensed under Apache-2.0 unless explicitly stated otherwise.

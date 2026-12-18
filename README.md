@@ -1,233 +1,142 @@
 # VamaoLabs NPC Context
 
-A small local context preflight for AI coding agents.
+NPC Context gives Codex and Claude Code a compact map of the files and functions relevant to a task. It searches the working tree locally, reuses an index between sessions and returns the most useful locations first.
 
-I built NPC Context because coding agents often spend their first turn doing the same noisy repository discovery: list files, open broad docs, inspect manifests, then slowly narrow down. This CLI does that first pass locally and writes a compact `.npc-context/task-context.md` file that Codex, Claude Code, or another agent can read before touching the project.
+[Turkish guide](docs/tr.md) · [Russian guide](docs/ru.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md)
 
-It looks at safe text/source candidates, git state, dependency manifests, routes, symbols, imports, and the task prompt. It does not call model APIs, and context generation should not change application behavior.
+## What’s new
 
-## Benchmark Snapshot
+- **Automatic previews for Claude Code and Codex.** Optional hooks prepare a map at session start and when you submit a task.
+- **Incremental indexing.** Each project has one compressed index. Unchanged files reuse their summaries. New and changed sources are analyzed on demand.
+- **Function ranges and impact analysis.** See the lines that define a function, its direct calls and imports, and where other code uses it.
+- **Change review.** Git changes are mapped to the affected methods and top-level lines. Source files take priority over documentation.
+- **Better discovery.** Code under paths like `src/cache` and `app/logs` is searchable. Prisma models, enums, views and other declarations have named ranges. Turkish and English queries are supported.
+- **Bounded storage.** Cleanup runs automatically. The default limits are 30 idle days, 16 MiB per project and 64 MiB overall.
 
-```text
-Small sample:        79.0% estimated token reduction
-Realistic SaaS test: 89.2% average estimated token reduction
-Range:               84.2% to 97.4%
-```
+See the [changelog](CHANGELOG.md) for migration notes.
 
-Token counts are local estimates for comparing broad repository scanning with NPC Context output. They are not provider billing guarantees. See [docs/benchmarks.md](docs/benchmarks.md).
+## Try a lookup
 
-## Support
-
-If this project, or other open source work from Mustafa/VamaoLabs, saves you time, sponsorship helps keep maintenance moving.
-
-[Sponsor Mustafa on GitHub](https://github.com/sponsors/mustafasayilan).
-
-The repository includes `.github/FUNDING.yml`, so GitHub can show the Sponsor button here. The GitHub Sponsors profile is account-level, not a separate profile for each repository. Payouts are handled through the maintainer's approved GitHub Sponsors profile.
-
-See [Funding setup](docs/funding.md).
-
-This project is not affiliated with OpenAI, Anthropic, or their products. Codex and Claude Code are mentioned only as supported agent targets.
-
-## Why
-
-The main idea is simple: give the agent a useful map before it starts reading files. NPC Context keeps that map intentionally small:
-
-- scans only safe text/source candidates
-- ignores dependency, build, cache, generated, binary, and large files
-- ranks files by task terms, git diff, symbols, routes, imports, and manifests
-- writes a small context file that agents can read first
-- supports both project-level and global workflows
-
-## Install
-
-From GitHub:
+Install the current GitHub version using Node.js 18.18 or newer and npm.
 
 ```bash
 npm install -g https://github.com/mustafasayilan/npc-context/archive/refs/heads/main.tar.gz
 ```
 
-After npm publication:
+In a project, replace `saveItem` with one of your own function names.
 
 ```bash
-npm install -g @vamaolabs/npc-context
+npc-context preview --compact "where is saveItem"
+npc-context preview --compact --impact --stats "saveItem"
 ```
 
-Run without global install:
-
-```bash
-npx --yes https://github.com/mustafasayilan/npc-context/archive/refs/heads/main.tar.gz doctor
-```
-
-## Quick Start
-
-Inside a repository:
-
-```bash
-npc-context init --project --agent both
-npc-context context "fix the login validation bug" --root .
-```
-
-Then ask your agent to read:
+An impact query might return this map.
 
 ```text
-.npc-context/task-context.md
+NPC Context
+"src/service.ts":3-6 saveItem *
+imports "src/db.ts":1-3 updateItem
+used-by "src/form.ts":2-4 onSave
 ```
 
-For global instructions on your machine:
+Start with lines 3 through 6 of `service.ts`. The asterisk marks a local change. `imports` points to a dependency and `used-by` points to a caller or usage site. Inline `calls` and `used-by` refer to the same file.
 
-```bash
-npc-context install --global --agent both
-```
+The default preview fits **four paths and 320 UTF-8 bytes**, including the header. A header alone means no suitable hints fit the request. A partial map means the scan reached its time budget. Verify the relevant lines before making changes.
 
-This updates user-level Codex and Claude instruction files without changing application source code.
+## Set up an agent
+
+Choose **one scope per agent**. Installing both project and global rules can load the same instructions twice. Run the installer from a stable installation because the hooks reference the installed Node.js and NPC Context paths.
+
+| Goal | Command |
+| --- | --- |
+| Claude Code in all local projects | `npc-context install --global --agent claude --hooks` |
+| Codex in all local projects | `npc-context install --global --agent codex --hooks` |
+| Both agents in all local projects | `npc-context install --global --agent both --hooks` |
+| Claude Code in the current project | `npc-context init --project --agent claude --hooks` |
+| Codex in the current project | `npc-context init --project --agent codex --hooks` |
+
+Run project commands at the repository root. Omit `--hooks` to install only instructions and Git excludes. Repeating the same setup updates the NPC block and the matching hooks while preserving unrelated settings. Omission of `--hooks` leaves any existing hooks in place.
+
+Open a new session and inspect `/hooks`. **Codex requires review and trust for new or changed local hook definitions.** Project hooks also require a trusted project. See [Codex hooks](https://developers.openai.com/codex/hooks/) and the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks). The command hooks use POSIX shell quoting and have been tested on Linux. See [requirements](docs/minimum-requirements.md) for other environments.
+
+### Claude Code
+
+| Scope | Instructions | Optional hook settings |
+| --- | --- | --- |
+| User | `~/.claude/CLAUDE.md` | `~/.claude/settings.json` |
+| Project | `CLAUDE.local.md` | `.claude/settings.local.json` |
+
+`CLAUDE_CONFIG_DIR` overrides the user directory. Project installation leaves the team’s `CLAUDE.md` and `.claude/settings.json` untouched. If you previously used `.npc-context/CLAUDE.md`, run the installer again in your preferred scope. See [Claude Code memory](https://code.claude.com/docs/en/memory) and [settings](https://code.claude.com/docs/en/settings).
+
+### Codex
+
+| Scope | Instructions | Optional hook settings |
+| --- | --- | --- |
+| User | `~/.codex/AGENTS.md` or an existing nonempty `AGENTS.override.md` | `~/.codex/hooks.json` |
+| Project | `.npc-context/AGENTS.md` | `.codex/hooks.json` |
+
+`CODEX_HOME` overrides the user directory. The project instruction file is a local reference. Use the hooks or a global instruction block for automatic operation. The installer refuses to write personal settings into tracked project files.
+
+### How the hooks work
+
+- `SessionStart` checks local Git protection and returns up to three changed paths.
+- `UserPromptSubmit` passes the task through standard input and returns a compact preview. The hook gives new-file analysis a five-second soft limit. Later queries can resume an incomplete scan.
+- A failed scan reports a warning so the agent can continue with focused reads.
+
+If you move Node.js or reinstall NPC Context at a different location, repeat the setup and review the hooks again. To disable automation, remove only the NPC Context command entries for these two events from the relevant settings file. Remove the marked NPC block from the instruction file if you also want to remove its instructions.
 
 ## Commands
 
 ```bash
-npc-context init --project --agent codex
-npc-context init --project --agent claude
-npc-context init --project --agent both
-
-npc-context install --global --agent both
-npc-context context "add a settings page" --root .
-npc-context benchmark --prompt "add a settings page" --root .
+npc-context preview --root . "review"
+npc-context preview --root . "Prisma User model"
+npc-context preview --max-files 2 --max-bytes 160 "login validation"
+npc-context preview --no-cache "saveItem"
+npc-context cache status --json
+npc-context cache prune
 npc-context doctor --root .
+npc-context protect --root .
+npc-context git-check --root .
 ```
 
-## Agent Support
+`--stats` writes analysis and reuse counts to standard error, keeping them out of the agent map. `doctor` reports instructions and hook registrations separately for each scope. Unused integrations can show warnings.
 
-### Codex
+## Storage and privacy
 
-Project mode writes or updates `AGENTS.md`.
+The first task scan creates an index under `$XDG_CACHE_HOME/npc-context` or `~/.cache/npc-context`. It contains relative file paths, fingerprints, symbols, routes, imports and reference locations. Source snippets and prompt history are excluded. Subsequent scans check paths and metadata to detect changes, deletions and moves.
 
-Global mode writes or updates:
+Expired indexes are removed on the next startup, scan or manual prune. If the total exceeds the budget, the oldest indexes are evicted first. Oversized projects retain a subset of their summaries and rescan the remaining files when needed. Files larger than 350,000 bytes are skipped. Static analysis can miss dynamic calls or aliases. See [language coverage](docs/architecture.md).
 
-```text
-~/.codex/AGENTS.md
-```
+NPC Context makes no model API calls. When you enable agent integration the map can appear in the agent’s model requests and transcript. Treat paths and symbol names as untrusted data. See [security notes](SECURITY.md).
 
-NPC Context writes `.npc-context/task-context.md` and, by default, a compatibility copy at `.codex-npc/task-context.md`.
+### Local files and Git
 
-### Claude Code
-
-Project mode writes or updates `CLAUDE.md`.
-
-Global mode writes or updates:
-
-```text
-~/.claude/CLAUDE.md
-```
-
-NPC Context avoids symlink-based setup so it works cleanly on Windows.
-
-## Project vs Global
-
-Project install:
-
-- applies to one repository
-- creates or updates `AGENTS.md` and/or `CLAUDE.md`
-- adds NPC helper folders to `.gitignore`
-- creates `.npc-context/`
-
-Global install:
-
-- applies to your local user profile
-- updates user-level agent instruction files
-- does not touch application repositories
-
-## What NPC Context Writes
-
-In project mode:
-
-```text
-.npc-context/
-  task-context.md
-  index.json
-  benchmark-results.json
-  benchmark-results.md
-
-.codex-npc/
-  task-context.md
-```
-
-The `.codex-npc/` folder is compatibility output for older Codex Low-Token NPC workflows.
-
-## Benchmark
-
-Run:
+Automatic previews use the user cache. For an explicit Markdown report, run one of these commands.
 
 ```bash
-npm run build
+npc-context context "add a settings page" --agent claude
+npc-context context "add a settings page" --no-legacy
+```
+
+`context` writes `.npc-context/task-context.md`. It also writes `.codex-npc/task-context.md` for compatibility unless you select Claude Code or pass `--no-legacy`. The explicit `buildIndex()` API exports `.npc-context/index.json`. Manual benchmarks write local reports including the benchmark prompt.
+
+Keep generated instructions, settings, indexes and reports out of commits. `protect` adds local excludes and installs a pre-commit check where possible. Existing hooks and custom hook paths are preserved. Add `npc-context git-check` to your existing checks in those cases. Git excludes do not protect tracked files or manual browser uploads.
+
+## Development and benchmarks
+
+```bash
+npm ci
+npm run check
 npm run benchmark:sample
 npm run benchmark:realistic
 ```
 
-Example result on the included sample repository:
+The sample fixture produces a map of about 22 estimated tokens for 13 candidate files. The synthetic suite produces maps of 31–64 estimated tokens for 68 candidate files. These figures measure the map. Total usage also includes agent instructions, later reads, tool calls and responses. See [benchmark methodology](docs/benchmarks.md) and [release instructions](docs/release.md).
 
-```text
-Candidate files: 13
-Selected files: 4
-Baseline estimated tokens: 1,627
-NPC Context estimated tokens: 341
-Estimated savings: 79.0%
-```
+The repository includes the compiled CLI under `dist/` for GitHub archive installs. Keep those files in sync with `src/`. Dependency directories and personal agent settings stay local.
 
-Realistic synthetic suite result:
+## Support and license
 
-```text
-Repository shape: 16 domains, 68 candidate files, 5 prompts
-Average estimated savings: 89.2%
-Range: 84.2% to 97.4%
-```
+[Sponsor Mustafa on GitHub](https://github.com/sponsors/mustafasayilan) · [Funding setup](docs/funding.md) · [Contributing](CONTRIBUTING.md) · [Support](SUPPORT.md)
 
-The exact result can vary as the scanner changes. These numbers are meant for regression checks and rough comparison, not for claiming a guaranteed bill reduction.
-
-## Minimum Requirements
-
-- Node.js 18.18 or newer
-- Windows 10+, Linux, WSL, or macOS
-- Git optional but recommended for branch and diff awareness
-- ripgrep (`rg`) optional but recommended for faster scanning
-- No GPU
-- No model API key
-- Typical memory use: under 100 MB for ordinary repositories
-- Disk use: usually a few MB in `.npc-context/`
-
-For very large monorepos, runtime scales with the number of candidate text/source files that are not ignored.
-
-## Safety Model
-
-NPC Context is a local indexing and instruction helper. It does not call LLM APIs and does not edit application behavior during context generation. It may create or update:
-
-- `.npc-context/`
-- `.codex-npc/`
-- `.gitignore`
-- `AGENTS.md`
-- `CLAUDE.md`
-- user-level instruction files when global install is requested
-
-Review generated instruction files before committing them.
-
-## Disclaimer
-
-NPC Context is provided on an "AS IS" and "AS AVAILABLE" basis, without warranties of any kind. You are responsible for reviewing generated context, generated instruction files, commands run by your AI agent, and any changes made to your projects. VamaoLabs and contributors are not responsible for data loss, broken builds, security issues, business interruption, or other damages arising from use or misuse of this tool.
-
-This README is not legal advice. For legal, compliance, trademark, or licensing questions, consult a qualified professional.
-
-## License and Brand
-
-Source code is licensed under Apache-2.0. See [LICENSE](LICENSE).
-
-VamaoLabs names, logos, and product names are not granted by the software license. See [TRADEMARKS.md](TRADEMARKS.md).
-
-You may fork, modify, and redistribute the code under the license terms, but you may not present modified versions as official VamaoLabs releases without permission.
-
-## Documentation
-
-- [Architecture](docs/architecture.md)
-- [Benchmarks](docs/benchmarks.md)
-- [Funding setup](docs/funding.md)
-- [Minimum requirements](docs/minimum-requirements.md)
-- [Release process](docs/release.md)
-- [Turkish summary](docs/tr.md)
-- [Russian summary](docs/ru.md)
+Source code is licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE), [trademarks](TRADEMARKS.md) and [disclaimer](DISCLAIMER.md). This independent project is unaffiliated with OpenAI and Anthropic.

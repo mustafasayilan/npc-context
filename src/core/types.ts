@@ -7,7 +7,23 @@ export type InstallScope = "project" | "global";
 export interface SymbolHint {
   name: string;
   line: number;
+  endLine?: number;
+  isDefault?: boolean;
   kind?: string;
+}
+
+export interface ImportReference {
+  source: string;
+  name: string;
+  line: number;
+  owner?: string;
+}
+
+export interface LocalCall {
+  name: string;
+  line: number;
+  owner?: string;
+  targetLine: number;
 }
 
 export interface FileSummary {
@@ -20,6 +36,8 @@ export interface FileSummary {
   symbols: SymbolHint[];
   routes: string[];
   imports: string[];
+  references?: ImportReference[];
+  localCalls?: LocalCall[];
   snippet: string;
 }
 
