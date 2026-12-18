@@ -1,6 +1,7 @@
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { commandExists } from "../core/platform.js";
+import { getGitRoot } from "../core/git.js";
 import { instructionFile } from "../install/adapters.js";
 import { hasHooks, readOptional, settingsFile } from "../install/hooks.js";
 import { START_MARKER, END_MARKER } from "../install/instructions.js";
@@ -27,6 +28,7 @@ async function agentChecks(root: string, scope: InstallScope, agent: "claude" | 
 
 export async function runDoctor(root: string): Promise<DoctorCheck[]> {
   const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
+  const project = (await getGitRoot(root)) || root;
   const checks: DoctorCheck[] = [
     {
       name: "Node.js",
@@ -35,8 +37,8 @@ export async function runDoctor(root: string): Promise<DoctorCheck[]> {
     },
     {
       name: "Writable project",
-      ok: await access(root, constants.W_OK).then(() => true, () => false),
-      detail: root
+      ok: await access(project, constants.W_OK).then(() => true, () => false),
+      detail: project
     },
     {
       name: "Git",
@@ -50,7 +52,7 @@ export async function runDoctor(root: string): Promise<DoctorCheck[]> {
     }
   ];
   for (const scope of ["project", "global"] as const) {
-    for (const agent of ["codex", "claude"] as const) checks.push(...await agentChecks(root, scope, agent));
+    for (const agent of ["codex", "claude"] as const) checks.push(...await agentChecks(project, scope, agent));
   }
   return checks;
 }

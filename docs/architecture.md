@@ -35,7 +35,9 @@ Adapters
 
 Codex and Claude Code share a command hook. `SessionStart` checks Git protection and obtains changed paths. `UserPromptSubmit` forwards up to 8,192 characters through stdin. The map is returned as `hookSpecificOutput.additionalContext`. A failed preview returns a warning and allows the agent to continue. These hooks leave project context files untouched. The agent can include the map in its own transcript and model requests.
 
-Global Git excludes cover newly created repositories. Local `protect` setup adds repository excludes and a commit check where Git's stock hooks directory is available. The rule checks staged paths and NPC instruction blocks while leaving the working tree and existing hooks in place.
+An explicit subdirectory passed to `preview --root` limits change hints to that directory. Project installation and `doctor` use the Git root for agent settings. The automated preview locates the enclosing project with `--project-only`.
+
+Global Git excludes cover newly created repositories. Local `protect` setup adds repository excludes and a commit check where Git's stock hooks directory is available. The check inspects staged paths and NPC instruction blocks. If the installed CLI moves, the next protection run refreshes an unchanged NPC pre-commit script. Custom scripts and hook paths are preserved.
 
 ## Index lifecycle
 

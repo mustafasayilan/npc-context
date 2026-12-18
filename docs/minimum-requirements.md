@@ -6,6 +6,8 @@
 - Read access to the project. The `preview` command works without configuring an agent. Use `--no-cache` to skip the shared index.
 - Write access to the relevant directories for project output, local Git protection or user-level agent settings.
 
+If npm reports `EALLOWREMOTE`, its [remote archive policy](https://docs.npmjs.com/cli/v11/using-npm/config/#allow-remote) restricts URL installs. Download the repository ZIP, extract it, open the directory that contains `package.json`, and run `npm install --global --install-links .`. The [install-links option](https://docs.npmjs.com/cli/v11/commands/npm-install/#install-links) installs a copy with its dependencies.
+
 Git enables change detection and commit checks. For faster discovery, install ripgrep (`rg`). If ripgrep is unavailable, NPC Context tries Git and then a directory walk. The directory walk cannot interpret all repository ignore rules.
 
 Local indexing runs without a GPU, Python, model API credentials or an internet connection. Installing dependencies and running an AI agent have separate requirements.

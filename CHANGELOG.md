@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Aligned the English, Turkish and Russian guides and added automated checks for documentation drift.
+- Added a local archive installation path for npm policies that block remote tarballs, plus `npc-context --version`.
+- Scoped change previews to the requested subdirectory and preserved Unicode paths in manual context. Project setup and diagnostics now agree on the repository root.
+- Improved exact function lookup and file-level impact hints. Protected local settings and generated reports from writes through directory links.
+- Restored local Git excludes for Codex hooks installed before Git initialization. Protection now refreshes stale NPC pre-commit paths while preserving customized scripts.
 - Added automatic Codex and Claude Code previews with opt-in session and prompt hooks. Existing agent settings are merged by event.
 - Added incremental project indexes with automatic cleanup after 30 idle days. The cache is limited to 16 MiB per project and 64 MiB overall.
 - Added compact previews, changed block detection, direct call and import hints, and line ranges for JavaScript, TypeScript, Python and Prisma.

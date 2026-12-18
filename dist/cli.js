@@ -88,6 +88,7 @@ Usage:
   npc-context git-check --root .
   npc-context benchmark --prompt "add a settings page" --root .
   npc-context doctor --root .
+  npc-context --version
 
 Commands:
   init       Install project or global agent instructions.
@@ -125,6 +126,11 @@ async function main() {
     const parsed = parseArgs(process.argv.slice(2));
     const root = resolve(optionString(parsed.options, "root", "."));
     const json = optionBoolean(parsed.options, "json");
+    if (parsed.command === "--version" || parsed.command === "-v") {
+        const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+        console.log(json ? JSON.stringify({ version }) : version);
+        return 0;
+    }
     if (parsed.command === "help" || parsed.command === "--help" || parsed.command === "-h") {
         console.log(help());
         return 0;

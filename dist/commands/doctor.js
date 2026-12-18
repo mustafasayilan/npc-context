@@ -1,6 +1,7 @@
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { commandExists } from "../core/platform.js";
+import { getGitRoot } from "../core/git.js";
 import { instructionFile } from "../install/adapters.js";
 import { hasHooks, readOptional, settingsFile } from "../install/hooks.js";
 import { START_MARKER, END_MARKER } from "../install/instructions.js";
@@ -25,6 +26,7 @@ async function agentChecks(root, scope, agent) {
 }
 export async function runDoctor(root) {
     const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
+    const project = (await getGitRoot(root)) || root;
     const checks = [
         {
             name: "Node.js",
@@ -33,8 +35,8 @@ export async function runDoctor(root) {
         },
         {
             name: "Writable project",
-            ok: await access(root, constants.W_OK).then(() => true, () => false),
-            detail: root
+            ok: await access(project, constants.W_OK).then(() => true, () => false),
+            detail: project
         },
         {
             name: "Git",
@@ -49,7 +51,7 @@ export async function runDoctor(root) {
     ];
     for (const scope of ["project", "global"]) {
         for (const agent of ["codex", "claude"])
-            checks.push(...await agentChecks(root, scope, agent));
+            checks.push(...await agentChecks(project, scope, agent));
     }
     return checks;
 }

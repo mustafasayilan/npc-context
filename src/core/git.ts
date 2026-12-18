@@ -26,16 +26,21 @@ export async function changedRanges(root: string, path: string) {
 }
 
 export async function getWorkingTreeChanges(root: string): Promise<Pick<GitInfo, "changedFiles" | "untrackedFiles">> {
-  const status = await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]);
+  const status = await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--", "."]);
+  // Porcelain paths are always relative to the repository, even when the
+  // requested project is a subdirectory. Discovery and diff use project paths.
+  const prefix = status ? await git(root, ["rev-parse", "--show-prefix"]) : "";
   const records = status.split("\0");
   const changedFiles: string[] = [];
   const untrackedFiles: string[] = [];
   for (let index = 0; index < records.length - 1; index += 1) {
     const state = records[index].slice(0, 2);
-    const path = records[index].slice(3);
+    const repoPath = records[index].slice(3);
+    if (/[RC]/u.test(state)) index += 1;
+    if (!repoPath.startsWith(prefix)) continue;
+    const path = repoPath.slice(prefix.length);
     if (state === "??") untrackedFiles.push(path);
     else changedFiles.push(path);
-    if (/[RC]/u.test(state)) index += 1;
   }
   return { changedFiles, untrackedFiles };
 }
@@ -55,10 +60,10 @@ export async function getGitInfo(root: string): Promise<GitInfo> {
   const [branch, remote, changed, untracked, branches, status] = await Promise.all([
     git(root, ["branch", "--show-current"]),
     git(root, ["remote", "get-url", "origin"]),
-    git(root, ["diff", "--name-only", "--diff-filter=ACMRTUXB", "HEAD"]),
-    git(root, ["ls-files", "--others", "--exclude-standard"]),
+    git(root, ["diff", "--relative", "--name-only", "-z", "--diff-filter=ACMRTUXB", "HEAD", "--", "."]),
+    git(root, ["ls-files", "-z", "--others", "--exclude-standard", "--", "."]),
     git(root, ["branch", "--sort=-committerdate", "--format=%(refname:short)"]),
-    git(root, ["status", "--short", "--branch"])
+    git(root, ["status", "--short", "--branch", "--", "."])
   ]);
 
   return {
@@ -66,8 +71,8 @@ export async function getGitInfo(root: string): Promise<GitInfo> {
     root: gitRoot,
     branch: branch || "(detached)",
     remote: remote || undefined,
-    changedFiles: changed.split(/\r?\n/).filter(Boolean).sort(),
-    untrackedFiles: untracked.split(/\r?\n/).filter(Boolean).sort(),
+    changedFiles: changed.split("\0").filter(Boolean).sort(),
+    untrackedFiles: untracked.split("\0").filter(Boolean).sort(),
     recentBranches: branches.split(/\r?\n/).filter(Boolean).slice(0, 8),
     statusShort: status.split(/\r?\n/).filter(Boolean).slice(0, 80)
   };

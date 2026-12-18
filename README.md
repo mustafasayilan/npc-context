@@ -17,7 +17,14 @@ See the [changelog](CHANGELOG.md) for migration notes.
 
 ## Try a lookup
 
-Install the current GitHub version using Node.js 18.18 or newer and npm.
+Download the [GitHub ZIP](https://github.com/mustafasayilan/npc-context/archive/refs/heads/main.zip), extract it and open the directory containing `package.json`. Use Node.js 18.18 or newer and npm to install a standalone copy.
+
+```bash
+npm install --global --install-links .
+npc-context help
+```
+
+If npm permits remote archives you can also install directly. If you get `EALLOWREMOTE`, use the extracted directory above and keep your npm policy unchanged.
 
 ```bash
 npm install -g https://github.com/mustafasayilan/npc-context/archive/refs/heads/main.tar.gz
@@ -55,7 +62,7 @@ Choose **one scope per agent**. Installing both project and global rules can loa
 | Claude Code in the current project | `npc-context init --project --agent claude --hooks` |
 | Codex in the current project | `npc-context init --project --agent codex --hooks` |
 
-Run project commands at the repository root. Omit `--hooks` to install only instructions and Git excludes. Repeating the same setup updates the NPC block and the matching hooks while preserving unrelated settings. Omission of `--hooks` leaves any existing hooks in place.
+Project setup and diagnostics use the Git root even when started in a subdirectory. Omit `--hooks` to install only instructions and Git excludes. Repeating the same setup updates the NPC block and the matching hooks while preserving unrelated settings. Omission of `--hooks` leaves any existing hooks in place.
 
 Open a new session and inspect `/hooks`. **Codex requires review and trust for new or changed local hook definitions.** Project hooks also require a trusted project. See [Codex hooks](https://developers.openai.com/codex/hooks/) and the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks). The command hooks use POSIX shell quoting and have been tested on Linux. See [requirements](docs/minimum-requirements.md) for other environments.
 
@@ -94,6 +101,7 @@ npc-context preview --max-files 2 --max-bytes 160 "login validation"
 npc-context preview --no-cache "saveItem"
 npc-context cache status --json
 npc-context cache prune
+npc-context --version
 npc-context doctor --root .
 npc-context protect --root .
 npc-context git-check --root .
@@ -138,5 +146,7 @@ The repository includes the compiled CLI under `dist/` for GitHub archive instal
 ## Support and license
 
 [Sponsor Mustafa on GitHub](https://github.com/sponsors/mustafasayilan) · [Funding setup](docs/funding.md) · [Contributing](CONTRIBUTING.md) · [Support](SUPPORT.md)
+
+The Sponsor button in `.github/FUNDING.yml` links to the maintainer’s account. The software comes without a warranty. Review generated files and any edits made by your agent.
 
 Source code is licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE), [trademarks](TRADEMARKS.md) and [disclaimer](DISCLAIMER.md). This independent project is unaffiliated with OpenAI and Anthropic.
