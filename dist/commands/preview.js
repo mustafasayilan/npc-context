@@ -6,7 +6,7 @@ import { MANIFESTS } from "../core/constants.js";
 import { cacheStatus, indexFiles } from "../core/cache.js";
 import { isCandidate } from "../core/discover.js";
 import { getGitRoot, getWorkingTreeChanges } from "../core/git.js";
-import { searchTerms } from "../core/rank.js";
+import { searchTerms, symbolIdentifiers } from "../core/rank.js";
 import { changesOnly, projectHints, quote, reviewPriority } from "../core/hints.js";
 export async function findProjectRoot(cwd) {
     const directory = await realpath(cwd);
@@ -64,7 +64,7 @@ export async function renderPreview(root, task, options = {}) {
         }
         return output;
     }
-    if (!changesOnly(task) && !terms.size && !task.includes("."))
+    if (!changesOnly(task) && !terms.size && !task.includes(".") && symbolIdentifiers(task).size !== 1)
         return output;
     const [{ files: summaries, stats }, git] = await Promise.all([
         indexFiles(root, task, options.useCache, options.indexMs),

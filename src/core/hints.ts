@@ -1,6 +1,7 @@
+import { basename } from "node:path";
 import { changedRanges } from "./git.js";
 import { impactHints, localImpact } from "./impact.js";
-import { prismaDeclaration, searchTerms, selectRelevantFiles, taskTerms } from "./rank.js";
+import { prismaDeclaration, searchTerms, selectRelevantFiles, symbolIdentifiers, taskTerms } from "./rank.js";
 import { roleForPath } from "./summarize.js";
 import type { FileSummary, GitInfo, SymbolHint } from "./types.js";
 
@@ -10,21 +11,25 @@ export function quote(value: string): string {
       (character) => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
-function bestSymbol(file: FileSummary, terms: Set<string>, identifiers: Set<string>): SymbolHint | undefined {
+function bestSymbol(file: FileSummary, terms: Set<string>, identifiers: Set<string>, pathOnly: boolean): SymbolHint | undefined {
+  const functions = file.symbols.filter((symbol) => symbol.kind === "function");
+  const soleFunction = functions.length === 1 ? functions[0] : undefined;
+  if (pathOnly) return soleFunction;
   const declaration = prismaDeclaration(file, identifiers);
   if (declaration) return declaration;
   let hint: SymbolHint | undefined;
   let best = 0;
   for (const symbol of file.symbols) {
     const matches = [...taskTerms(symbol.name)].filter((term) => terms.has(term)).length;
-    const exact = symbol.name.length >= 3 && identifiers.has(symbol.name);
+    const exact = identifiers.has(symbol.name);
+    if (!exact && !matches) continue;
     const score = (exact ? 50 : 0) + (matches ? 6 + matches : 0) + (symbol.kind === "function" ? 3 : 0);
     if (score > best) {
       best = score;
       hint = symbol;
     }
   }
-  return hint;
+  return hint ?? soleFunction;
 }
 
 function formatSymbol(symbol: SymbolHint): string {
@@ -84,9 +89,10 @@ export async function projectHints(
   const changed = new Set(git.changedFiles);
   const edited = new Set([...changed, ...git.untrackedFiles]);
   const review = changesOnly(task);
-  const lookup = /\b(?:identify|locate|which|where|hangi|nerede|bul)\b/iu.test(task);
+  const lookup = /\b(?:identify|locate|find|which|where|hangi|nerede|bul)\b/iu.test(task);
   const impact = forceImpact || /(?:^|\s)(?:impact|affect|dependenc|caller|import|etki|ba[gğ][ıi]ml|[çc]a[gğ][ıi]r)/iu.test(task);
-  const identifiers = new Set(task.match(/[\p{L}_$][\p{L}\p{N}_$]*/gu));
+  const identifiers = symbolIdentifiers(task);
+  const normalized = task.replace(/\\/gu, "/");
   const selected = review ? files.filter((file) => edited.has(file.path))
     .sort((a, b) => reviewPriority(a.path) - reviewPriority(b.path) || Number(changed.has(b.path)) - Number(changed.has(a.path)))
     .slice(0, maxFiles)
@@ -97,13 +103,15 @@ export async function projectHints(
     || file.symbols.some((s) => s.kind !== "variable" && identifiers.has(s.name)))));
   const focus = new Map<string, SymbolHint>();
   const rows: HintRow[] = await Promise.all(selected.map(async (file) => {
-    const best = bestSymbol(file, terms, identifiers);
-    const explicit = !review && best && identifiers.has(best.name);
+    const path = normalized.includes(file.path) ? file.path : basename(file.path);
+    const pathOnly = normalized.includes(path) && !symbolIdentifiers(normalized.replace(path, "")).size;
+    const best = bestSymbol(file, terms, identifiers, pathOnly);
+    const explicit = !review && !pathOnly && best && identifiers.has(best.name);
     const affected = !explicit && changed.has(file.path) ? await editedBlocks(root, file) : [];
     let blocks = affected;
     if (best && (explicit || (!affected.length && (!review || !changed.has(file.path))))) blocks = [best];
     let local = "";
-    if (blocks.length === 1 && blocks[0].name && includeRelations) {
+    if (blocks.length === 1 && blocks[0].name && includeRelations && !(pathOnly && impact)) {
       focus.set(file.path, blocks[0]);
       const { calls, usedBy } = localImpact(file, blocks[0]);
       if (calls) local += " calls" + formatSymbol(calls);

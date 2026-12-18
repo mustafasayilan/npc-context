@@ -7,7 +7,7 @@ Use a short-lived branch based on the current `main`. Review the combined source
 1. Create a branch from `main` using GitHub’s branch selector.
 2. At the repository root, open **Add file → Upload files**. Drag the changed files and directories into the page with their relative paths intact. GitHub accepts [up to 100 files per upload](https://docs.github.com/en/repositories/working-with-files/managing-files/adding-a-file-to-a-repository). Upload larger changes in batches on the same branch.
 3. Confirm that paths start with `src/`, `dist/` or another repository path. Do not upload a wrapping folder, ZIP archive, dependency directory, local instruction file, hook configuration or cache. Browser uploads bypass local Git hooks.
-4. Uploading replacements leaves old files in place. For the migration from 0.1.0, review the root `AGENTS.md` and `CLAUDE.md`. If they contain only the old generated NPC blocks, [delete those files](https://docs.github.com/en/repositories/working-with-files/managing-files/deleting-files-in-a-repository) on the same branch. Keep any unrelated team rules.
+4. Uploading replacements leaves old files in place. [Delete obsolete files](https://docs.github.com/en/repositories/working-with-files/managing-files/deleting-files-in-a-repository) only when the proposed change explicitly removes them. Preserve team instructions and repository settings.
 5. Open a pull request into `main`. Check **Files changed**, verify the build and tests, then merge.
 
 ## Verification
@@ -23,6 +23,8 @@ npm pack --dry-run
 ```
 
 Verify that `dist/` matches the build, including new modules, declaration files and source maps. Review the package file list for local settings or generated reports. The optional [CI template](github-actions-ci.yml) is inactive until installed under `.github/workflows/`.
+
+Keep the English, Turkish and Russian guides in sync. The test suite compares examples, settings, heading levels, table layouts and links. Review the meaning of each translation separately.
 
 ## Versioning
 

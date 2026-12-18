@@ -4,6 +4,7 @@ const STOP_WORDS = new Set([
     "after",
     "and",
     "bir",
+    "bul",
     "bug",
     "can",
     "code",
@@ -18,6 +19,7 @@ const STOP_WORDS = new Set([
     "from",
     "file",
     "files",
+    "find",
     "gibi",
     "ile",
     "icin",
@@ -25,10 +27,12 @@ const STOP_WORDS = new Set([
     "implement",
     "hangi",
     "kontrol",
+    "locate",
     "make",
     "method",
     "please",
     "modify",
+    "nerede",
     "olan",
     "plan",
     "path",
@@ -39,11 +43,29 @@ const STOP_WORDS = new Set([
     "that",
     "using",
     "verify",
+    "where",
     "which",
     "with",
     "yap",
     "yeni"
 ]);
+const QUERY_WORDS = new Set([
+    "an", "are", "at", "be", "by", "do", "et", "in", "is", "it", "of", "on", "or", "to",
+    "caller", "callers", "defined", "definition", "function", "fonksiyon", "fonksiyonu", "impact", "etki", "etkileri"
+]);
+const SCHEMA_QUERY = /^(?:prisma|schema|[şs]ema|model|enum|datasource|generator)/iu;
+// Preserve spelling for exact matches, including short names such as go().
+// A question containing just one target can name a plain lowercase function.
+export function symbolIdentifiers(task) {
+    const identifiers = task.match(/[\p{L}_$][\p{L}\p{N}_$]*/gu) ?? [];
+    // A model may itself be named File, Plan or another common task word.
+    if (identifiers.some((name) => SCHEMA_QUERY.test(name)))
+        return new Set(identifiers);
+    return new Set(identifiers.filter((name) => {
+        const lower = name.toLowerCase();
+        return name.length >= 2 && !STOP_WORDS.has(lower) && !QUERY_WORDS.has(lower);
+    }));
+}
 function words(text) {
     const separated = text
         .replace(/(\p{Ll}|\p{N})(\p{Lu})/gu, "$1 $2")
@@ -140,7 +162,7 @@ export function prismaDeclaration(file, identifiers) {
     if (!/\.prisma$/iu.test(file.path))
         return;
     const names = new Set([...identifiers].map((name) => name.toLowerCase()));
-    const requested = [...names].some((name) => /^(?:prisma|schema|[şs]ema|model|enum|datasource|generator)/u.test(name));
+    const requested = [...names].some((name) => SCHEMA_QUERY.test(name));
     if (!requested)
         return;
     return file.symbols.find((symbol) => {
@@ -166,7 +188,7 @@ function explicitMatches(files, task) {
     });
     if (paths.length)
         return paths;
-    const identifiers = new Set(normalized.match(/[\p{L}_$][\p{L}\p{N}_$]*/gu));
+    const identifiers = symbolIdentifiers(normalized);
     const schemas = [];
     const matches = [];
     let namedFile = false;
@@ -177,7 +199,8 @@ function explicitMatches(files, task) {
             namedFile = true;
             matches.push(file);
         }
-        else if (file.symbols.some(({ name }) => identifiers.has(name) && /[a-z][A-Z]|[_$]/u.test(name))) {
+        else if (file.symbols.some(({ name, kind }) => identifiers.has(name)
+            && ((identifiers.size === 1 && kind === "function") || /[a-z][A-Z]|[_$]/u.test(name)))) {
             matches.push(file);
         }
     }
